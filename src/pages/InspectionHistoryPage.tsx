@@ -14,7 +14,6 @@ import {
   decisionMeta,
   formatMetric,
   formatPercent,
-  gradeLabel,
   isLegacy,
   shortCode,
 } from '../utils/decisions';
@@ -111,8 +110,6 @@ function DetailEgg({ egg, index, cleanlinessApproved }: { egg: DetectionBox; ind
   const meta = decisionMeta(egg.decision);
   const length = egg.geometry.length_mm;
   const breadth = egg.geometry.breadth_mm;
-  // Only show size fields when something was measured; otherwise the sizing notice explains why.
-  const measured = length != null || breadth != null || (egg.size != null && egg.size !== 'Unknown');
   return (
     <article aria-label={`Egg ${eggId}: ${meta.label}`} className={`rounded-xl border-2 bg-white p-3 ${meta.borderClass}`}>
       <header className="flex items-center justify-between gap-2">
@@ -134,17 +131,9 @@ function DetailEgg({ egg, index, cleanlinessApproved }: { egg: DetectionBox; ind
           note={cleanlinessApproved ? undefined : 'beta'}
           value={withConfidence(egg.cleanliness_status, egg.confidence.cleanliness)}
         />
-        <Field label="Detection" value={formatPercent(egg.confidence.detection)} />
-        {measured && (
-          <>
-            <Field label="Size grade" value={gradeLabel(egg.grade)} />
-            <Field label="Size" value={formatMetric(egg.size, '', 'Unknown')} />
-            <Field
-              label="L × B"
-              value={`${length == null ? '—' : length.toFixed(1)} × ${breadth == null ? '—' : breadth.toFixed(1)} mm`}
-            />
-          </>
-        )}
+        <Field label="Size" value={formatMetric(egg.size, '', 'Unknown')} />
+        <Field label="Length" value={length == null ? '—' : `${length.toFixed(1)} mm`} />
+        <Field label="Breadth" value={breadth == null ? '—' : `${breadth.toFixed(1)} mm`} />
       </dl>
     </article>
   );

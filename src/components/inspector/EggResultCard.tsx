@@ -1,5 +1,5 @@
 import { DetectionBox } from '../../types';
-import { decisionMeta, formatMetric, formatPercent, gradeLabel } from '../../utils/decisions';
+import { decisionMeta, formatMetric, formatPercent } from '../../utils/decisions';
 import { DecisionBadge, ReasonList } from '../DecisionBadge';
 
 interface EggResultCardProps {
@@ -82,7 +82,6 @@ export function EggResultCard({ box, index, thumbnail, cleanlinessApproved }: Eg
           note={cleanlinessApproved ? undefined : 'beta'}
           value={withConfidence(box.cleanliness_status, box.confidence.cleanliness)}
         />
-        <Metric label="Size grade" value={gradeLabel(box.grade)} />
         <Metric label="Size" value={formatMetric(box.size, '', 'Unknown')} />
         <Metric label="Length" value={length == null ? '—' : `${length.toFixed(1)} mm`} />
         <Metric label="Breadth" value={breadth == null ? '—' : `${breadth.toFixed(1)} mm`} />
