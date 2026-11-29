@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import axios from 'axios';
 import { apiClient } from '../api/client';
 import { CapturedFrame, HealthStatus, PredictionDetail } from '../types';
 import { getErrorMessage } from '../utils/errorHandler';
@@ -14,7 +15,27 @@ import { Navbar } from '../components/Navbar';
 const INSPECTOR_STORAGE_KEY = 'egg-cv:inspector-state:v2';
 const PENDING_BATCH_KEY = 'egg-cv:pending-batch';
 
-type PendingInspection = Pick<PredictionDetail, 'id' | 'total_detections' | 'acceptable_count' | 'reject_count' | 'needs_review_count'>;
+type PendingInspection = Pick<PredictionDetail, 'id' | 'inspection_code' | 'total_detections' | 'acceptable_count' | 'reject_count' | 'needs_review_count'>;
+
+/**
+ * Keep only pending inspections that still exist on the server with the same
+ * inspection code. A database reset leaves old IDs in this browser; they may be
+ * missing or now belong to different inspections. Entries without a code come
+ * from before codes were stored and cannot be checked, so they are dropped.
+ */
+async function stillOnServer(items: PendingInspection[]): Promise<PendingInspection[]> {
+  const checked = await Promise.all(items.map(async (item) => {
+    if (!item.inspection_code) return null;
+    try {
+      const detail = await apiClient.getInspection(item.id);
+      return detail.inspection_code === item.inspection_code ? item : null;
+    } catch (err) {
+      // Only a definite 404 removes an entry; keep it if the server is unreachable.
+      return axios.isAxiosError(err) && err.response?.status === 404 ? null : item;
+    }
+  }));
+  return checked.filter((item): item is PendingInspection => item !== null);
+}
 
 interface PersistedInspectorState {
   result: PredictionDetail | null;
@@ -85,6 +106,20 @@ export function Inspector() {
     }
   }, [pending]);
 
+  // Drop pending inspections left over from a previous database (e.g. after a reset).
+  const pruneStalePending = useCallback(async (items: PendingInspection[]) => {
+    const valid = await stillOnServer(items);
+    const removed = items.length - valid.length;
+    if (removed) {
+      setPending((current) => current.filter((item) => !items.includes(item) || valid.includes(item)));
+    }
+    return removed;
+  }, []);
+
+  useEffect(() => {
+    if (persistedState.pending.length) void pruneStalePending(persistedState.pending);
+  }, [persistedState, pruneStalePending]);
+
   useEffect(() => {
     let active = true;
     const loadHealth = async () => {
@@ -120,7 +155,7 @@ export function Inspector() {
       setResult(detail);
       setCrops(thumbnails);
       setPending((current) => [...current, {
-        id: detail.id, total_detections: detail.total_detections,
+        id: detail.id, inspection_code: detail.inspection_code, total_detections: detail.total_detections,
         acceptable_count: detail.acceptable_count, reject_count: detail.reject_count,
         needs_review_count: detail.needs_review_count,
       }]);
@@ -222,11 +257,15 @@ export function Inspector() {
       setPending([]);
       setSavedBatch(batch.id);
     } catch (err) {
-      setError(`Could not save batch: ${getErrorMessage(err)}`);
+      const removed = axios.isAxiosError(err) && err.response?.status === 404
+        ? await pruneStalePending(pending) : 0;
+      setError(removed
+        ? `Removed ${removed} inspection${removed === 1 ? '' : 's'} that no longer exist on the server. Press Save batch again.`
+        : `Could not save batch: ${getErrorMessage(err)}`);
     } finally {
       setSaving(false);
     }
-  }, [pending, saving, busy]);
+  }, [pending, saving, busy, pruneStalePending]);
 
   return (
     <main className="w-full bg-[#f8fbfe] bg-[radial-gradient(ellipse_90%_70%_at_20%_-10%,rgba(0,102,255,0.09),transparent_60%),radial-gradient(ellipse_80%_60%_at_85%_15%,rgba(39,223,188,0.11),transparent_55%),radial-gradient(ellipse_90%_60%_at_50%_105%,rgba(16,185,129,0.08),transparent_60%),radial-gradient(circle_at_50%_45%,rgba(255,255,255,0.85),rgba(240,246,253,0.95))] min-h-screen relative overflow-hidden">
