@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiClient, resolveApiUrl } from '../api/client';
-import { Decision, InspectionFilters, Prediction, PredictionDetail } from '../types';
+import { BatchHistory, Decision, PredictionDetail } from '../types';
 import { Navbar } from '../components/Navbar';
 import { DecisionBadge, ReasonList } from '../components/DecisionBadge';
 import { InspectionNotices } from '../components/InspectionNotices';
@@ -20,11 +20,8 @@ import {
 } from '../utils/decisions';
 import { getErrorMessage } from '../utils/errorHandler';
 
-// Inspections shown per page.
+// Saved batches shown per page.
 const PAGE_SIZE = 5;
-// Rows per API request (the backend caps limit at 100) and a safety cap on requests.
-const FETCH_SIZE = 100;
-const MAX_FETCH_REQUESTS = 50;
 
 /** Page numbers to show, with null marking a gap: 1 … 4 5 6 … 12 */
 function pageWindow(current: number, total: number): (number | null)[] {
@@ -42,7 +39,7 @@ function Pagination({ page, totalPages, onChange }: { page: number; totalPages: 
   if (totalPages <= 1) return null;
   const button = 'min-w-10 rounded-xl border px-3 py-2 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600';
   return (
-    <nav aria-label="Inspection pages" className="mt-4 flex flex-wrap items-center justify-center gap-2">
+    <nav aria-label="Batch pages" className="mt-4 flex flex-wrap items-center justify-center gap-2">
       <button
         type="button"
         onClick={() => onChange(page - 1)}
@@ -85,51 +82,6 @@ function Metric({ label, value, tone = 'text-slate-900' }: { label: string; valu
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">{label}</p>
       <p className={`mt-1 text-2xl font-bold ${tone}`}>{value}</p>
     </div>
-  );
-}
-
-function statusLabel(item: Prediction): { text: string; className: string } {
-  if (item.status === 'failed') return { text: 'Failed', className: 'bg-red-50 text-red-800' };
-  if (item.status === 'processing') return { text: 'Processing', className: 'bg-slate-100 text-slate-700' };
-  if (isLegacy(item)) return { text: 'Legacy', className: 'bg-slate-100 text-slate-700' };
-  if (item.needs_review_count > 0) return { text: 'Has review', className: 'bg-amber-50 text-amber-900' };
-  return { text: 'Complete', className: 'bg-emerald-50 text-emerald-800' };
-}
-
-function HistoryCard({ item, onOpen }: { item: Prediction; onOpen: () => void }) {
-  const status = statusLabel(item);
-  const legacy = isLegacy(item);
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="w-full rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="truncate font-bold text-slate-900">Inspection {shortCode(item.inspection_code)}</h3>
-          <p className="mt-1 truncate text-xs text-slate-600">
-            {new Date(item.captured_at ?? item.created_at).toLocaleString()} · {item.file_name}
-          </p>
-        </div>
-        <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${status.className}`}>{status.text}</span>
-      </div>
-      <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
-        <span className="text-slate-600">Eggs <b className="text-slate-900">{item.total_detections}</b></span>
-        {legacy ? (
-          <>
-            <span className="text-red-700">Damaged <b>{item.damaged_count}</b></span>
-            <span className="col-span-2 text-slate-600">No decisions recorded</span>
-          </>
-        ) : (
-          <>
-            <span className={DECISION_META.Acceptable.countClass}>Acceptable <b>{item.acceptable_count}</b></span>
-            <span className={DECISION_META.Reject.countClass}>Reject <b>{item.reject_count}</b></span>
-            <span className={DECISION_META['Needs Review'].countClass}>Review <b>{item.needs_review_count}</b></span>
-          </>
-        )}
-      </div>
-    </button>
   );
 }
 
@@ -330,7 +282,7 @@ function DetailDrawer({
 
 export function InspectionHistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [items, setItems] = useState<Prediction[]>([]);
+  const [history, setHistory] = useState<BatchHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -340,35 +292,32 @@ export function InspectionHistoryPage() {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<PredictionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-
-  const filters = useMemo<InspectionFilters>(() => ({
-    ...(decisionFilter ? { decision: decisionFilter } : {}),
-    ...(reasonFilter ? { review_reason: reasonFilter } : {}),
-  }), [decisionFilter, reasonFilter]);
-
-  // Load every matching inspection so search, date filters and totals cover the
-  // whole history; the list itself is then shown PAGE_SIZE at a time.
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const all: Prediction[] = [];
-      for (let request = 0; request < MAX_FETCH_REQUESTS; request += 1) {
-        const batch = await apiClient.getInspections(all.length, FETCH_SIZE, filters);
-        all.push(...batch);
-        if (batch.length < FETCH_SIZE) break;
-      }
-      setItems(all);
-      setError('');
-    } catch (err) {
-      setError(`Could not load inspection history: ${getErrorMessage(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [filters]);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let active = true;
+    const date = new Date();
+    if (dateFilter === 'today') date.setHours(0, 0, 0, 0);
+    if (dateFilter === '7days') date.setTime(date.getTime() - 7 * 86400000);
+    setLoading(true);
+    setHistory(null);
+    void apiClient.getBatchHistory({
+      skip: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE,
+      ...(query.trim() ? { search: query.trim() } : {}),
+      ...(dateFilter !== 'all' ? { since: date.toISOString().slice(0, -1) } : {}),
+      ...(decisionFilter ? { decision: decisionFilter } : {}),
+      ...(reasonFilter ? { review_reason: reasonFilter } : {}),
+    }).then((result) => {
+      if (!active) return;
+      const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+      if (page > lastPage) { setPage(lastPage); return; }
+      setHistory(result);
+      setError('');
+    }).catch((err: unknown) => {
+      if (active) setError(`Could not load saved batches: ${getErrorMessage(err)}`);
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [page, query, dateFilter, decisionFilter, reasonFilter, retry]);
 
   const openInspection = useCallback(async (id: number) => {
     setDetailLoading(true);
@@ -395,29 +344,8 @@ export function InspectionHistoryPage() {
     if (id && !selected && !detailLoading) void openInspection(id);
   }, []); // Only react to the URL on first load.
 
-  const filtered = useMemo(() => items.filter((item) => {
-    const term = query.trim().toLowerCase();
-    if (term && !item.inspection_code.toLowerCase().includes(term) && !item.file_name.toLowerCase().includes(term)) return false;
-    const when = new Date(item.captured_at ?? item.created_at);
-    const now = new Date();
-    if (dateFilter === 'today' && when.toDateString() !== now.toDateString()) return false;
-    if (dateFilter === '7days' && now.getTime() - when.getTime() > 7 * 86400000) return false;
-    return true;
-  }), [items, query, dateFilter]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  // Clamp during render so a shrinking list never shows an empty page, even for one frame.
-  const currentPage = Math.min(page, totalPages);
-  const pageItems = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  const firstShown = filtered.length ? (currentPage - 1) * PAGE_SIZE + 1 : 0;
-  const lastShown = Math.min(currentPage * PAGE_SIZE, filtered.length);
-
-  const totals = filtered.reduce((acc, item) => ({
-    eggs: acc.eggs + item.total_detections,
-    acceptable: acc.acceptable + item.acceptable_count,
-    reject: acc.reject + item.reject_count,
-    review: acc.review + (isLegacy(item) ? 0 : item.needs_review_count),
-  }), { eggs: 0, acceptable: 0, reject: 0, review: 0 });
+  const totalPages = Math.max(1, Math.ceil((history?.total ?? 0) / PAGE_SIZE));
+  const totals = history?.totals;
 
   // Any filter change starts again at page 1.
   const withPageReset = <T,>(setter: (value: T) => void) => (value: T) => {
@@ -444,28 +372,28 @@ export function InspectionHistoryPage() {
         <section>
           <p className="text-xs font-bold uppercase tracking-[.18em] text-blue-700">Inspection records</p>
           <h1 className="mt-1 text-2xl font-bold text-slate-900 sm:text-3xl">Inspection History</h1>
-          <p className="mt-1 text-sm text-slate-600">Every inspected image, with per-egg decisions and the reasons behind them.</p>
+          <p className="mt-1 text-sm text-slate-600">Saved batches and their inspections. Unsaved inspections are not listed here. Filters match batches; totals include every inspection in each matching batch.</p>
         </section>
         {error && (
           <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
             {error}{' '}
-            <button type="button" onClick={() => void load()} className="ml-2 font-bold underline">Retry</button>
+            <button type="button" onClick={() => setRetry((value) => value + 1)} className="ml-2 font-bold underline">Retry</button>
           </div>
         )}
-        <section aria-label="Totals for the listed inspections" className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <Metric label="Inspections" value={filtered.length} />
-          <Metric label="Eggs" value={totals.eggs} />
-          <Metric label="Acceptable" value={totals.acceptable} tone={DECISION_META.Acceptable.countClass} />
-          <Metric label="Reject" value={totals.reject} tone={DECISION_META.Reject.countClass} />
-          <Metric label="Needs review" value={totals.review} tone={DECISION_META['Needs Review'].countClass} />
+        <section aria-label="Totals for all matching batches" className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <Metric label="Inspections" value={totals?.inspections ?? '—'} />
+          <Metric label="Eggs" value={totals?.eggs ?? '—'} />
+          <Metric label="Acceptable" value={totals?.acceptable ?? '—'} tone={DECISION_META.Acceptable.countClass} />
+          <Metric label="Reject" value={totals?.reject ?? '—'} tone={DECISION_META.Reject.countClass} />
+          <Metric label="Needs review" value={totals?.review ?? '—'} tone={DECISION_META['Needs Review'].countClass} />
         </section>
         <section className="rounded-2xl border border-white bg-white/85 p-3 shadow-sm sm:p-5">
           <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto_auto]">
             <input
-              aria-label="Search inspection code or file name"
+              aria-label="Search batch number, inspection code or file name"
               value={query}
               onChange={(event) => changeQuery(event.target.value)}
-              placeholder="Search inspection code or file name"
+              placeholder="Search batch number, inspection code or file name"
               className="min-w-0 rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-blue-600"
             />
             <select aria-label="Filter by date" value={dateFilter} onChange={(event) => changeDate(event.target.value)} className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">
@@ -492,25 +420,33 @@ export function InspectionHistoryPage() {
         </section>
         <section aria-busy={loading}>
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-bold text-slate-900">Inspections</h2>
+            <h2 className="font-bold text-slate-900">Saved batches</h2>
             <span className="text-xs text-slate-600" aria-live="polite">
-              {loading ? 'Loading…' : filtered.length ? `${firstShown}–${lastShown} of ${filtered.length}` : '0 shown'}
+              {loading ? 'Loading…' : history ? `${history.total} matching batches` : ''}
             </span>
           </div>
-          {loading && items.length === 0 ? (
-            <p className="rounded-xl bg-white p-8 text-center text-sm text-slate-600">Loading inspection history…</p>
-          ) : filtered.length ? (
+          {loading ? (
+            <p className="rounded-xl bg-white p-8 text-center text-sm text-slate-600">Loading saved batches…</p>
+          ) : history && history.items.length ? (
             <div className="grid gap-3">
-              {pageItems.map((item) => (
-                <HistoryCard key={item.id} item={item} onOpen={() => void openInspection(item.id)} />
+              {history.items.map((batch) => (
+                <details key={batch.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <summary className="cursor-pointer font-bold text-slate-900">
+                    Batch #{batch.id} · {new Date(batch.created_at.endsWith('Z') ? batch.created_at : `${batch.created_at}Z`).toLocaleString()}
+                  </summary>
+                  <p className="mt-2 text-sm text-slate-600">{batch.inspection_ids.length} inspections · {batch.total_detections} eggs · {batch.acceptable_count} acceptable · {batch.reject_count} reject · {batch.needs_review_count} review</p>
+                  <div className="mt-3 flex flex-col items-start gap-2">
+                    {batch.inspections.map((inspection) => <button key={inspection.id} type="button" onClick={() => void openInspection(inspection.id)} className="text-left text-sm text-blue-700 underline">Inspection {shortCode(inspection.inspection_code)} · {inspection.file_name}</button>)}
+                  </div>
+                </details>
               ))}
             </div>
-          ) : (
+          ) : history ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-600">
-              No matching inspections.
+              No matching saved batches. Save a batch on the inspection page to see it here.
             </div>
-          )}
-          <Pagination page={currentPage} totalPages={totalPages} onChange={setPage} />
+          ) : null}
+          {history && <Pagination page={page} totalPages={totalPages} onChange={setPage} />}
         </section>
       </div>
       {(selected || detailLoading) && <DetailDrawer detail={selected} loading={detailLoading} onClose={closeDetail} />}

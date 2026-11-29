@@ -181,6 +181,12 @@ export interface Batch {
   needs_review_count: number;
 }
 
+export interface BatchHistory {
+  items: (Batch & { inspections: { id: number; inspection_code: string; file_name: string }[] })[];
+  total: number;
+  totals: { inspections: number; eggs: number; acceptable: number; reject: number; review: number };
+}
+
 export interface CapturedFrame {
   file: File;
   dataUrl: string;

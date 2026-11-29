@@ -1,6 +1,8 @@
 import axios, { AxiosInstance } from 'axios';
 import {
   Batch,
+  BatchHistory,
+  Decision,
   DashboardStats,
   DecisionDistribution,
   GradeDistribution,
@@ -79,6 +81,11 @@ class ApiClient {
 
   async getBatches(): Promise<Batch[]> {
     const response = await this.client.get('/batches');
+    return response.data;
+  }
+
+  async getBatchHistory(params: { skip: number; limit: number; search?: string; since?: string; decision?: Decision; review_reason?: string }): Promise<BatchHistory> {
+    const response = await this.client.get('/batches/history', { params });
     return response.data;
   }
 
